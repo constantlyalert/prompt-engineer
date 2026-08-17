@@ -210,12 +210,15 @@
     for(var i = 0; i < 7; i++){
       lines.push((i + 1) + ". " + labels[i] + ": " + state.answers[i]);
     }
-    return "You are composing two fields of a research-prompt template used to kick off a structured research pipeline (called mass-ingest) in a personal wiki system. " +
+    return "You are composing four fields of a research-prompt template used to kick off a structured research pipeline (called mass-ingest) in a personal wiki system. " +
       "Given the user's answers to 7 diagnostic questions below, respond with ONLY a JSON object, no other text, no markdown code fences, in exactly this shape:\n\n" +
-      '{"topic_purpose": "...", "source_coverage_note": "..."}\n\n' +
-      "Guidance:\n" +
-      "- topic_purpose: one or two clear, grammatically coherent sentences. State the topic, grounded in answer 1 (what they want to know/achieve/obtain), and the purpose, grounded in answer 7 (their refined, final statement of what they want to find out). Write it as a natural, well-formed research objective, not a template splice of the raw answers.\n" +
-      "- source_coverage_note: a short clause naming what to pay particular attention to during source research. Base it on whatever content is genuinely relevant to answer 5 (the why) and answer 7 (the refined request), based on the actual meaning of the words used, wherever that content appears across all 7 answers — not just answers 5 and 7 themselves, and not simple keyword overlap. If nothing else in the other answers is genuinely relevant, keep this brief and reflect answers 5 and 7 directly.\n\n" +
+      '{"topic_purpose": "...", "open_questions": "...", "dependency_mapping": "...", "source_coverage_note": "..."}\n\n' +
+      "General rule — anti-narrowing, applies to every field below: wherever the user's answers name a specific parameter, number, brand, model, or other concrete instance related to the subject matter (for example \"8-bit quantization\", a specific GPU model, a specific token-rate figure), generalize it in your composition to the full category or dimension it belongs to (for example \"quantization level, across its full range\") rather than carrying the specific instance forward as a fixed constraint or target the research should assume.\n\n" +
+      "Guidance per field:\n" +
+      "- topic_purpose: one or two clear, grammatically coherent sentences. State the topic, grounded in answer 1 (what they want to know/achieve/obtain), and the purpose, grounded in answer 7 (their refined, final statement of what they want to find out). Apply the anti-narrowing rule above. Write it as a natural, well-formed research objective, not a template splice of the raw answers.\n" +
+      "- open_questions: identify any conclusion the user has already reached about the subject matter itself — not about their own situation, feelings, diagnosis, or process; exclude anything that is really about why the user personally is in their current state, what resources they have, or how they feel — and restate each one as an explicit open question for independent research to evaluate, not assumed as given. If the answers contain no such subject-matter conclusions, say so briefly rather than inventing one.\n" +
+      "- dependency_mapping: identify variables named or implied anywhere across the 7 answers that plausibly constrain or depend on one another (for example hardware capacity, quantization level, model size, and output token rate, where the right value for one is conditional on the others). Write an instruction telling the research to explicitly map how these interact as a system, not investigate each one as an independent, standalone topic. If no such interdependent variables are present, say so briefly.\n" +
+      "- source_coverage_note: a short clause naming what to pay particular attention to during source research. Base it on whatever content is genuinely relevant to answer 5 (the why) and answer 7 (the refined request), based on the actual meaning of the words used, wherever that content appears across all 7 answers — not just answers 5 and 7 themselves, and not simple keyword overlap. Apply the anti-narrowing rule above. If nothing else in the other answers is genuinely relevant, keep this brief and reflect answers 5 and 7 directly.\n\n" +
       lines.join("\n");
   }
 
@@ -258,7 +261,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: "claude-sonnet-5",
-        max_tokens: 1024,
+        max_tokens: 2048,
         messages: [{ role: "user", content: buildComposeInstruction() }]
       })
     })
@@ -280,7 +283,9 @@
       }catch(e){
         parsed = null;
       }
-      if(!parsed || typeof parsed.topic_purpose !== "string" || typeof parsed.source_coverage_note !== "string"){
+      var requiredFields = ["topic_purpose", "open_questions", "dependency_mapping", "source_coverage_note"];
+      var valid = parsed && requiredFields.every(function(f){ return typeof parsed[f] === "string"; });
+      if(!valid){
         throw new Error("Couldn't parse the composed result. Try again.");
       }
       clearProgress();
@@ -300,10 +305,16 @@
       "Candidacy gate — disqualification: exclude a source only if it fails both (a) and (b). Everything else proceeds to stack-validation for real evaluation; do not pre-filter for perceived trustworthiness, credibility, or fringe status at this stage.";
   }
 
+  function coverageText(result){
+    return "Search across video platforms, peer-reviewed journals, industry/scholarly review sites, government or institutional research bodies, public discourse/social platforms, and primary self-published statements by named figures in the field. " + result.source_coverage_note + " Do not over-index on whichever category is easiest to search.";
+  }
+
   function buildFullPrompt(result){
     return "Run mass-ingest.\n\n" +
       "Topic + Purpose: " + result.topic_purpose + "\n\n" +
-      "Source-category coverage: Search across video platforms, peer-reviewed journals, industry/scholarly review sites, government or institutional research bodies, public discourse/social platforms, and primary self-published statements by named figures in the field. " + result.source_coverage_note + " Do not over-index on whichever category is easiest to search.\n\n" +
+      "Open questions — do not assume these as given; evaluate them independently: " + result.open_questions + "\n\n" +
+      "Dependency mapping: " + result.dependency_mapping + "\n\n" +
+      "Source-category coverage: " + coverageText(result) + "\n\n" +
       gateText() + "\n\n" +
       "Run the standard mass-ingest process on whatever passes the gate.";
   }
@@ -312,7 +323,7 @@
     app.innerHTML = "";
     var fullPrompt = buildFullPrompt(result);
 
-    var intro = el("p", { class: "intro", text: "Here's your prompt. Running it is the first step of the handling that closes the gap you just identified." });
+    var intro = el("p", { class: "intro", text: "Here's your prompt. Copying it is the first step of the handling that closes the gap you just identified." });
 
     var card = el("div", { class: "card" });
 
@@ -321,32 +332,61 @@
     s1.appendChild(el("p", { text: result.topic_purpose }));
 
     var s2 = el("div", { class: "section" });
-    s2.appendChild(el("h2", { text: "Source-category coverage" }));
-    s2.appendChild(el("p", { text: "Search across video platforms, peer-reviewed journals, industry/scholarly review sites, government or institutional research bodies, public discourse/social platforms, and primary self-published statements by named figures in the field. " + result.source_coverage_note + " Do not over-index on whichever category is easiest to search." }));
+    s2.appendChild(el("h2", { text: "Open questions" }));
+    s2.appendChild(el("p", { text: result.open_questions }));
 
     var s3 = el("div", { class: "section" });
-    s3.appendChild(el("h2", { text: "Candidacy gate" }));
-    s3.appendChild(el("p", { text: gateText() }));
-    s3.style.marginBottom = "0";
+    s3.appendChild(el("h2", { text: "Dependency mapping" }));
+    s3.appendChild(el("p", { text: result.dependency_mapping }));
+
+    var s4 = el("div", { class: "section" });
+    s4.appendChild(el("h2", { text: "Source-category coverage" }));
+    s4.appendChild(el("p", { text: coverageText(result) }));
+
+    var s5 = el("div", { class: "section" });
+    s5.appendChild(el("h2", { text: "Candidacy gate" }));
+    s5.appendChild(el("p", { text: gateText() }));
+    s5.style.marginBottom = "0";
 
     card.appendChild(s1);
     card.appendChild(s2);
     card.appendChild(s3);
+    card.appendChild(s4);
+    card.appendChild(s5);
 
-    var runBtn = el("button", { type: "button", class: "primary", text: "Run it" });
-    var note = el("span", { class: "note", text: "(requires the mass-ingest skill — if you don't have that, cut and paste the prompt into your AI of choice)" });
-    runBtn.addEventListener("click", function(){
+    var copyBtn = el("button", { type: "button", class: "primary", text: "Copy it" });
+    var note = el("span", { class: "note", text: "Paste the copy into your AI system." });
+    copyBtn.addEventListener("click", function(){
       navigator.clipboard.writeText(fullPrompt).then(function(){
-        var original = runBtn.textContent;
-        runBtn.textContent = "Copied";
-        setTimeout(function(){ runBtn.textContent = original; }, 1500);
+        var original = copyBtn.textContent;
+        copyBtn.textContent = "Copied";
+        setTimeout(function(){ copyBtn.textContent = original; }, 1500);
       }).catch(function(){
-        var original = runBtn.textContent;
-        runBtn.textContent = "Copy failed";
-        setTimeout(function(){ runBtn.textContent = original; }, 1500);
+        var original = copyBtn.textContent;
+        copyBtn.textContent = "Copy failed";
+        setTimeout(function(){ copyBtn.textContent = original; }, 1500);
       });
     });
-    var runRow = el("div", { class: "row" }, [runBtn, note]);
+    var copyRow = el("div", { class: "row" }, [copyBtn, note]);
+
+    var answersCard = el("div", { class: "card" });
+    var answersHeading = el("h2", { text: "Your answers" });
+    answersHeading.style.marginBottom = "12px";
+    answersCard.appendChild(answersHeading);
+    questions.forEach(function(q, i){
+      var qa = el("div", { class: "section" });
+      qa.style.marginBottom = "1rem";
+      var qEl = el("p", { text: q });
+      qEl.style.fontWeight = "500";
+      qEl.style.margin = "0 0 2px";
+      var aEl = el("p", { text: state.answers[i] || "" });
+      aEl.style.color = "var(--text-muted)";
+      aEl.style.margin = "0";
+      qa.appendChild(qEl);
+      qa.appendChild(aEl);
+      answersCard.appendChild(qa);
+    });
+    answersCard.lastChild.style.marginBottom = "0";
 
     var startOver = el("button", { type: "button", class: "startover", text: "Start over" });
     startOver.addEventListener("click", function(){
@@ -357,7 +397,8 @@
 
     app.appendChild(intro);
     app.appendChild(card);
-    app.appendChild(runRow);
+    app.appendChild(copyRow);
+    app.appendChild(answersCard);
     app.appendChild(startOver);
   }
 
