@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Prompt Engineer</title>
+<style>
+  :root{
+    --bg:#d6d6d6;
+    --text:#1a1a1a;
+    --text-muted:#5a5a5a;
+    --accent:#c0392b;
+    --accent-dark:#a5301f;
+    --input-bg:#f2f2f2;
+    --input-border:#b9b9b9;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    min-height:100vh;
+    padding:2.5rem 1rem;
+  }
+  .wrap{max-width:640px;margin:0 auto}
+  .title{font-size:34px;font-weight:600;color:var(--accent);line-height:1.15;margin:0 0 4px}
+  .subtitle{font-size:18px;font-weight:500;color:var(--accent);margin:0 0 2rem}
+  .progress{font-size:13px;color:var(--text-muted);margin-bottom:10px}
+  .question{font-size:20px;font-weight:600;color:var(--accent);margin-bottom:12px;line-height:1.4}
+  textarea{
+    width:100%;box-sizing:border-box;min-height:110px;font-size:15px;font-family:inherit;
+    color:var(--text);background:var(--input-bg);border:1px solid var(--input-border);
+    border-radius:8px;padding:12px 14px;resize:vertical;
+  }
+  textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+  .err{font-size:13px;color:var(--accent);margin-top:6px;display:none}
+  .row{display:flex;gap:10px;margin-top:16px;align-items:center}
+  button{
+    font-size:14px;font-weight:500;padding:9px 18px;border-radius:8px;
+    border:1px solid var(--text);background:transparent;color:var(--text);cursor:pointer;
+  }
+  button:hover{background:rgba(0,0,0,0.06)}
+  button:disabled{opacity:0.5;cursor:default}
+  button:disabled:hover{background:transparent}
+  .primary{background:var(--accent);border-color:var(--accent);color:#f2f2f2}
+  .primary:hover{background:var(--accent-dark)}
+  .section{margin-bottom:1.5rem}
+  .section h2{font-size:20px;font-weight:600;color:var(--accent);margin:0 0 6px}
+  .section p{font-size:15px;line-height:1.6;margin:0;white-space:pre-line}
+  .card{background:var(--input-bg);border:1px solid var(--input-border);border-radius:10px;padding:1.25rem 1.4rem;margin-top:1rem}
+  .intro{font-size:15px;line-height:1.6;margin:0 0 1.25rem}
+  .spinner{
+    width:22px;height:22px;border-radius:50%;border:3px solid var(--input-border);
+    border-top-color:var(--accent);animation:spin 0.8s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .compose-wait{display:flex;align-items:center;gap:12px;font-size:15px;color:var(--text-muted);padding:1rem 0}
+  .note{font-size:13px;color:var(--text-muted)}
+  .startover{font-size:13px;color:var(--text-muted);text-decoration:underline;cursor:pointer;background:none;border:none;padding:0;margin-top:1.5rem;display:inline-block}
+  .startover:hover{color:var(--text)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="title">Prompt Engineer</div>
+  <div class="subtitle">Make clear, actionable query requests</div>
+  <div id="app"></div>
+</div>
+<script>
+(function(){
+  var WORKER_URL = "https://proud-field-66fb.sphereblogger.workers.dev";
+  var INPROGRESS_KEY = "promptgen_inprogress_v1";
+  var RESULT_KEY = "promptgen_result_v1";
+
+  var questions = [
+    "Write the clearest statement of what you want to know, achieve, or obtain.",
+    "If you already had that knowledge, ability, or thing, what would then be true?",
+    "What are your actual current circumstances, in the absence of the knowledge, ability, or thing you want?",
+    "Comparing your current state to the ideal one you described — how do they differ? List the specific differences.",
+    "What specifically is causing those differences to exist?",
+    "What resources do you have access to, or would use, that would close the gap between your current state and the ideal one?",
+    "Given what you now understand about why the gap exists, state precisely what you want to know or find out."
+  ];
+
+  var state = { answers: ["", "", "", "", "", "", ""], stepIndex: 0 };
+  var app = document.getElementById("app");
+
+  function saveProgress(){
+    try{
+      localStorage.setItem(INPROGRESS_KEY, JSON.stringify({
+        answers: state.answers,
+        stepIndex: state.stepIndex,
+        savedAt: Date.now()
+      }));
+    }catch(e){ console.error("progress save failed", e); }
+  }
+  function loadProgress(){
+    try{
+      var raw = localStorage.getItem(INPROGRESS_KEY);
+      if(!raw) return null;
+      var parsed = JSON.parse(raw);
+      if(!parsed || !Array.isArray(parsed.answers)) return null;
+      return parsed;
+    }catch(e){ return null; }
+  }
+  function clearProgress(){
+    try{ localStorage.removeItem(INPROGRESS_KEY); }catch(e){}
+  }
+  function saveResult(result){
+    try{
+      localStorage.setItem(RESULT_KEY, JSON.stringify({
+        result: result,
+        answers: state.answers,
+        savedAt: Date.now()
+      }));
+    }catch(e){ console.error("result save failed", e); }
+  }
+  function loadResult(){
+    try{
+      var raw = localStorage.getItem(RESULT_KEY);
+      if(!raw) return null;
+      var parsed = JSON.parse(raw);
+      if(!parsed || !parsed.result) return null;
+      return parsed;
+    }catch(e){ return null; }
+  }
+  function clearResult(){
+    try{ localStorage.removeItem(RESULT_KEY); }catch(e){}
+  }
+  function clearAll(){
+    clearProgress();
+    clearResult();
+  }
+
+  function el(tag, attrs, children){
+    var e = document.createElement(tag);
+    attrs = attrs || {};
+    for(var k in attrs){
+      if(k === "class") e.className = attrs[k];
+      else if(k === "text") e.textContent = attrs[k];
+      else e.setAttribute(k, attrs[k]);
+    }
+    (children || []).forEach(function(c){ e.appendChild(c); });
+    return e;
+  }
+
+  function renderStep(){
+    app.innerHTML = "";
+    var idx = state.stepIndex;
+
+    var progress = el("div", { class: "progress", text: "Step " + (idx + 1) + " of 7" });
+    var question = el("div", { class: "question", text: questions[idx] });
+    var textarea = el("textarea", { placeholder: "Type your answer" });
+    textarea.value = state.answers[idx] || "";
+    var error = el("div", { class: "err", text: "Enter an answer first" });
+
+    textarea.addEventListener("input", function(){
+      state.answers[idx] = textarea.value;
+      saveProgress();
+      if(textarea.value.trim()) error.style.display = "none";
+    });
+
+    var backBtn = el("button", { type: "button", text: "Back" });
+    backBtn.style.visibility = idx === 0 ? "hidden" : "visible";
+    backBtn.addEventListener("click", function(){
+      state.answers[idx] = textarea.value;
+      state.stepIndex = idx - 1;
+      saveProgress();
+      renderStep();
+    });
+
+    var nextBtn = el("button", { type: "button", class: "primary", text: idx === 6 ? "Generate prompt" : "Next" });
+    nextBtn.addEventListener("click", function(){
+      var val = textarea.value.trim();
+      if(!val){
+        error.style.display = "block";
+        return;
+      }
+      state.answers[idx] = val;
+      if(idx === 6){
+        saveProgress();
+        renderCompose();
+        return;
+      }
+      state.stepIndex = idx + 1;
+      saveProgress();
+      renderStep();
+    });
+
+    var row = el("div", { class: "row" }, [backBtn, nextBtn]);
+    app.appendChild(progress);
+    app.appendChild(question);
+    app.appendChild(textarea);
+    app.appendChild(error);
+    app.appendChild(row);
+  }
+
+  function buildComposeInstruction(){
+    var labels = [
+      "What they want to know, achieve, or obtain",
+      "What would be true if they already had it",
+      "Their actual current circumstances",
+      "The specific differences between current and ideal",
+      "What is causing those differences (the why)",
+      "Resources available to close the gap",
+      "Their refined, final statement of what they want to find out"
+    ];
+    var lines = [];
+    for(var i = 0; i < 7; i++){
+      lines.push((i + 1) + ". " + labels[i] + ": " + state.answers[i]);
+    }
+    return "You are composing two fields of a research-prompt template used to kick off a structured research pipeline (called mass-ingest) in a personal wiki system. " +
+      "Given the user's answers to 7 diagnostic questions below, respond with ONLY a JSON object, no other text, no markdown code fences, in exactly this shape:\n\n" +
+      '{"topic_purpose": "...", "source_coverage_note": "..."}\n\n' +
+      "Guidance:\n" +
+      "- topic_purpose: one or two clear, grammatically coherent sentences. State the topic, grounded in answer 1 (what they want to know/achieve/obtain), and the purpose, grounded in answer 7 (their refined, final statement of what they want to find out). Write it as a natural, well-formed research objective, not a template splice of the raw answers.\n" +
+      "- source_coverage_note: a short clause naming what to pay particular attention to during source research. Base it on whatever content is genuinely relevant to answer 5 (the why) and answer 7 (the refined request), based on the actual meaning of the words used, wherever that content appears across all 7 answers — not just answers 5 and 7 themselves, and not simple keyword overlap. If nothing else in the other answers is genuinely relevant, keep this brief and reflect answers 5 and 7 directly.\n\n" +
+      lines.join("\n");
+  }
+
+  function stripFences(text){
+    var trimmed = text.trim();
+    var m = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/);
+    return m ? m[1] : trimmed;
+  }
+
+  function renderCompose(){
+    app.innerHTML = "";
+    var wait = el("div", { class: "compose-wait" });
+    var spinner = el("div", { class: "spinner" });
+    var label = el("span", { text: "Composing your prompt…" });
+    wait.appendChild(spinner);
+    wait.appendChild(label);
+    app.appendChild(wait);
+    runCompose();
+  }
+
+  function renderComposeError(message){
+    app.innerHTML = "";
+    var msg = el("div", { class: "err", text: message });
+    msg.style.display = "block";
+    msg.style.marginBottom = "1rem";
+    var retryBtn = el("button", { type: "button", class: "primary", text: "Try again" });
+    retryBtn.addEventListener("click", renderCompose);
+    var backBtn = el("button", { type: "button", text: "Back to questions" });
+    backBtn.addEventListener("click", function(){
+      state.stepIndex = 6;
+      renderStep();
+    });
+    app.appendChild(msg);
+    app.appendChild(el("div", { class: "row" }, [backBtn, retryBtn]));
+  }
+
+  function runCompose(){
+    fetch(WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-5",
+        max_tokens: 1024,
+        messages: [{ role: "user", content: buildComposeInstruction() }]
+      })
+    })
+    .then(function(resp){
+      return resp.json().then(function(data){
+        if(!resp.ok){
+          var msg = (data && data.error && data.error.message) ? data.error.message : ("Request failed (" + resp.status + ")");
+          throw new Error(msg);
+        }
+        return data;
+      });
+    })
+    .then(function(data){
+      var textBlock = (data.content || []).filter(function(b){ return b.type === "text"; })[0];
+      var raw = (textBlock && textBlock.text) || "";
+      var parsed;
+      try{
+        parsed = JSON.parse(stripFences(raw));
+      }catch(e){
+        parsed = null;
+      }
+      if(!parsed || typeof parsed.topic_purpose !== "string" || typeof parsed.source_coverage_note !== "string"){
+        throw new Error("Couldn't parse the composed result. Try again.");
+      }
+      clearProgress();
+      saveResult(parsed);
+      renderOutput(parsed);
+    })
+    .catch(function(err){
+      renderComposeError(err.message || "Something went wrong composing the prompt.");
+    });
+  }
+
+  function gateText(){
+    return "Candidacy gate — qualification: a source qualifies if it clears either of these, independently:\n" +
+      "(a) Narrative influence — it measurably shapes what the field believes or does, regardless of whether its claims are accurate.\n" +
+      "(b) Evidentiary traceability — it offers claims with a checkable, verifiable basis, regardless of how contested its conclusions are.\n\n" +
+      "Candidacy gate — currency: whichever condition a source clears, it must be live/current — not merely something said in the past with no bearing on the domain's present state.\n\n" +
+      "Candidacy gate — disqualification: exclude a source only if it fails both (a) and (b). Everything else proceeds to stack-validation for real evaluation; do not pre-filter for perceived trustworthiness, credibility, or fringe status at this stage.";
+  }
+
+  function buildFullPrompt(result){
+    return "Run mass-ingest.\n\n" +
+      "Topic + Purpose: " + result.topic_purpose + "\n\n" +
+      "Source-category coverage: Search across video platforms, peer-reviewed journals, industry/scholarly review sites, government or institutional research bodies, public discourse/social platforms, and primary self-published statements by named figures in the field. " + result.source_coverage_note + " Do not over-index on whichever category is easiest to search.\n\n" +
+      gateText() + "\n\n" +
+      "Run the standard mass-ingest process on whatever passes the gate.";
+  }
+
+  function renderOutput(result){
+    app.innerHTML = "";
+    var fullPrompt = buildFullPrompt(result);
+
+    var intro = el("p", { class: "intro", text: "Here's your prompt. Running it is the first step of the handling that closes the gap you just identified." });
+
+    var card = el("div", { class: "card" });
+
+    var s1 = el("div", { class: "section" });
+    s1.appendChild(el("h2", { text: "Topic + Purpose" }));
+    s1.appendChild(el("p", { text: result.topic_purpose }));
+
+    var s2 = el("div", { class: "section" });
+    s2.appendChild(el("h2", { text: "Source-category coverage" }));
+    s2.appendChild(el("p", { text: "Search across video platforms, peer-reviewed journals, industry/scholarly review sites, government or institutional research bodies, public discourse/social platforms, and primary self-published statements by named figures in the field. " + result.source_coverage_note + " Do not over-index on whichever category is easiest to search." }));
+
+    var s3 = el("div", { class: "section" });
+    s3.appendChild(el("h2", { text: "Candidacy gate" }));
+    s3.appendChild(el("p", { text: gateText() }));
+    s3.style.marginBottom = "0";
+
+    card.appendChild(s1);
+    card.appendChild(s2);
+    card.appendChild(s3);
+
+    var runBtn = el("button", { type: "button", class: "primary", text: "Run it" });
+    var note = el("span", { class: "note", text: "(requires the mass-ingest skill — if you don't have that, cut and paste the prompt into your AI of choice)" });
+    runBtn.addEventListener("click", function(){
+      navigator.clipboard.writeText(fullPrompt).then(function(){
+        var original = runBtn.textContent;
+        runBtn.textContent = "Copied";
+        setTimeout(function(){ runBtn.textContent = original; }, 1500);
+      }).catch(function(){
+        var original = runBtn.textContent;
+        runBtn.textContent = "Copy failed";
+        setTimeout(function(){ runBtn.textContent = original; }, 1500);
+      });
+    });
+    var runRow = el("div", { class: "row" }, [runBtn, note]);
+
+    var startOver = el("button", { type: "button", class: "startover", text: "Start over" });
+    startOver.addEventListener("click", function(){
+      clearAll();
+      state = { answers: ["", "", "", "", "", "", ""], stepIndex: 0 };
+      renderStep();
+    });
+
+    app.appendChild(intro);
+    app.appendChild(card);
+    app.appendChild(runRow);
+    app.appendChild(startOver);
+  }
+
+  function init(){
+    var savedResult = loadResult();
+    if(savedResult){
+      state.answers = savedResult.answers;
+      renderOutput(savedResult.result);
+      return;
+    }
+    var saved = loadProgress();
+    if(saved && saved.answers.some(function(a){ return a && a.trim(); })){
+      state.answers = saved.answers;
+      state.stepIndex = saved.stepIndex || 0;
+    }
+    renderStep();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
